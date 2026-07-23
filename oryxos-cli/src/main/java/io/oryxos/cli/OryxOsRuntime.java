@@ -13,6 +13,8 @@ import io.oryxos.core.agent.ScheduledTaskStore;
 import io.oryxos.core.agent.ToolExecutor;
 import io.oryxos.core.agent.ToolInvocationAuditor;
 import io.oryxos.core.agent.WorkspaceWatcher;
+import io.oryxos.core.auth.UserAccount;
+import io.oryxos.core.auth.UserStore;
 import io.oryxos.core.context.ContextLoader;
 import io.oryxos.core.memory.MemoryService;
 import io.oryxos.core.notify.NotifyChannelRegistry;
@@ -41,6 +43,7 @@ import io.oryxos.storage.JpaSandboxWhitelistStore;
 import io.oryxos.storage.JpaScheduledTaskStore;
 import io.oryxos.storage.JpaSessionManager;
 import io.oryxos.storage.JpaToolInvocationAuditor;
+import io.oryxos.storage.JpaUserStore;
 import io.oryxos.storage.LlmCallRepository;
 import io.oryxos.storage.LlmProviderRepository;
 import io.oryxos.storage.MemoryEntryRepository;
@@ -50,6 +53,7 @@ import io.oryxos.storage.ScheduledTaskRepository;
 import io.oryxos.storage.SessionRepository;
 import io.oryxos.storage.TaskExecutionRepository;
 import io.oryxos.storage.ToolInvocationRepository;
+import io.oryxos.storage.UserRepository;
 import io.oryxos.tool.ToolRegistry;
 import io.oryxos.tool.builtin.FileTools;
 import io.oryxos.tool.builtin.HttpTools;
@@ -82,6 +86,7 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.data.jpa.repository.config.EnableJpaRepositories;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
+import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.web.client.RestClient;
 
 /**
@@ -126,6 +131,19 @@ public class OryxOsRuntime {
       }
     }
     return registry;
+  }
+
+  /** 32 节登录功能：管理台本地账户（SQLite）。启动播种 admin（库里没有才写），密码只落 BCrypt 哈希。 */
+  @Bean
+  UserStore userStore(
+      UserRepository repository,
+      @Value("${oryxos.auth.admin-username:admin}") String adminUsername,
+      @Value("${oryxos.auth.admin-password:1}") String adminPassword) {
+    JpaUserStore store = new JpaUserStore(repository);
+    if (!store.exists(adminUsername)) {
+      store.save(new UserAccount(adminUsername, new BCryptPasswordEncoder().encode(adminPassword)));
+    }
+    return store;
   }
 
   @Bean

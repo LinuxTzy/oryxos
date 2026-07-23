@@ -115,3 +115,12 @@ CREATE TABLE IF NOT EXISTS sandbox_whitelist (
     created_at TIMESTAMP NOT NULL,
     UNIQUE (category, entry_value)
 );
+
+-- users：管理台本地账户（32 节登录功能）——密码只存 BCrypt 哈希；启动时由 OryxOsRuntime 播种
+-- admin（库里没有才写），之后以本表为准。后期 SSO 上线后本表仅作本地兜底账户。
+CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    username VARCHAR(128) NOT NULL UNIQUE,
+    password_hash TEXT NOT NULL,
+    created_at TIMESTAMP NOT NULL
+);
