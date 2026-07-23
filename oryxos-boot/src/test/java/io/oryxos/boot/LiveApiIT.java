@@ -30,7 +30,8 @@ import org.junit.jupiter.api.Test;
  * }</pre>
  *
  * <p>类名以 {@code IT} 结尾——surefire 默认只跑 {@code *Test}，故它**不进常规 gate**，只在 {@code -Dtest=LiveApiIT}
- * 时显式运行。每个用例前先探活，服务没起则**跳过**（不误报失败）。用无 key 的 mock Agent 可反复重跑（每次带唯一 token 写记忆，断言查得到）。
+ * 时显式运行。每个用例前先探活，服务没起则**跳过**（不误报失败）。32 节起业务端点需 JWT：先 POST /auth/login （admin/1）取 token 再带 Bearer
+ * 调用；登录端点未随实例发布时同样**跳过**。用无 key 的 mock Agent 可反复重跑 （每次带唯一 token 写记忆，断言查得到）。
  */
 class LiveApiIT {
 
@@ -87,6 +88,8 @@ class LiveApiIT {
 
   // —— helpers ——
 
+  private String token;
+
   private boolean reachable() {
     try {
       HttpResponse<String> r =
@@ -96,16 +99,41 @@ class LiveApiIT {
                   .GET()
                   .build(),
               HttpResponse.BodyHandlers.ofString());
-      return r.statusCode() == 200;
+      // 200：旧版无安全链；401：安全链已生效（未认证）——两者都说明服务活着
+      return r.statusCode() == 200 || r.statusCode() == 401;
     } catch (Exception e) {
       return false;
     }
   }
 
+  /** 登录取 JWT（admin/1 为启动播种账号）；登录端点未随实例发布则跳过本用例。 */
+  private String bearerToken() throws Exception {
+    if (token == null) {
+      HttpResponse<String> resp =
+          http.send(
+              HttpRequest.newBuilder(URI.create(BASE + "/auth/login"))
+                  .header("Content-Type", "application/json")
+                  .timeout(Duration.ofSeconds(5))
+                  .POST(
+                      HttpRequest.BodyPublishers.ofString(
+                          "{\"username\":\"admin\",\"password\":\"1\"}"))
+                  .build(),
+              HttpResponse.BodyHandlers.ofString());
+      assumeTrue(
+          resp.statusCode() == 200,
+          "登录端点未就绪（POST /api/v1/auth/login 应返回 200，需实例已含 AuthController）——跳过");
+      token = mapper.readTree(resp.body()).get("data").get("token").asText();
+    }
+    return token;
+  }
+
   private JsonNode get(String path) throws Exception {
     HttpResponse<String> resp =
         http.send(
-            HttpRequest.newBuilder(URI.create(BASE + path)).GET().build(),
+            HttpRequest.newBuilder(URI.create(BASE + path))
+                .header("Authorization", "Bearer " + bearerToken())
+                .GET()
+                .build(),
             HttpResponse.BodyHandlers.ofString());
     return dataOf(resp);
   }
@@ -115,6 +143,7 @@ class LiveApiIT {
         http.send(
             HttpRequest.newBuilder(URI.create(BASE + path))
                 .header("Content-Type", "application/json")
+                .header("Authorization", "Bearer " + bearerToken())
                 .POST(HttpRequest.BodyPublishers.ofString(json))
                 .build(),
             HttpResponse.BodyHandlers.ofString());

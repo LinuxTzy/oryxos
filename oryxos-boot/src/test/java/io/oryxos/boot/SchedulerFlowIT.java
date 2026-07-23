@@ -9,6 +9,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import io.oryxos.cli.OryxOsRuntime;
 import io.oryxos.storage.LlmCallRepository;
 import io.oryxos.storage.ToolInvocationRepository;
+import io.oryxos.web.auth.JwtTokenService;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
@@ -17,8 +18,6 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.client.TestRestTemplate;
 import org.springframework.http.HttpEntity;
-import org.springframework.http.HttpHeaders;
-import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 
 /**
@@ -48,6 +47,7 @@ class SchedulerFlowIT {
   private final ObjectMapper mapper = new ObjectMapper();
 
   @Autowired private TestRestTemplate rest;
+  @Autowired private JwtTokenService tokens;
   @Autowired private LlmCallRepository llmCalls;
   @Autowired private ToolInvocationRepository toolInvocations;
 
@@ -83,13 +83,18 @@ class SchedulerFlowIT {
   }
 
   private JsonNode post(String path) throws Exception {
-    HttpHeaders headers = new HttpHeaders();
-    headers.setContentType(MediaType.APPLICATION_JSON);
-    return dataOf(rest.postForEntity(path, new HttpEntity<>("", headers), String.class));
+    return dataOf(
+        rest.postForEntity(
+            path, new HttpEntity<>("", TestAuthSupport.jsonHeaders(tokens)), String.class));
   }
 
   private JsonNode get(String path) throws Exception {
-    return dataOf(rest.getForEntity(path, String.class));
+    return dataOf(
+        rest.exchange(
+            path,
+            org.springframework.http.HttpMethod.GET,
+            new HttpEntity<>(TestAuthSupport.jsonHeaders(tokens)),
+            String.class));
   }
 
   private JsonNode dataOf(ResponseEntity<String> resp) throws Exception {

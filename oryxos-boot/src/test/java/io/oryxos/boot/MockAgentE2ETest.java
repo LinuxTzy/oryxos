@@ -9,6 +9,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import io.oryxos.cli.OryxOsRuntime;
 import io.oryxos.storage.LlmCallRepository;
 import io.oryxos.storage.ToolInvocationRepository;
+import io.oryxos.web.auth.JwtTokenService;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -20,8 +21,6 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.client.TestRestTemplate;
 import org.springframework.http.HttpEntity;
-import org.springframework.http.HttpHeaders;
-import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
@@ -44,6 +43,7 @@ class MockAgentE2ETest {
   private final ObjectMapper mapper = new ObjectMapper();
 
   @Autowired private TestRestTemplate rest;
+  @Autowired private JwtTokenService tokens;
   @Autowired private LlmCallRepository llmCalls;
   @Autowired private ToolInvocationRepository toolInvocations;
 
@@ -123,14 +123,29 @@ class MockAgentE2ETest {
     assertEquals("save_memory", toolInvocations.findBySessionId(sessionId).get(0).getToolName());
   }
 
+  @Test
+  @DisplayName("未认证访问受保护端点 → 401 + code=40100")
+  void unauthenticatedRequest_gets40100Json() throws Exception {
+    ResponseEntity<String> resp = rest.getForEntity("/api/v1/info", String.class);
+
+    assertEquals(401, resp.getStatusCode().value(), "未认证应 401");
+    JsonNode body = mapper.readTree(resp.getBody());
+    assertEquals(40100, body.get("code").asInt(), "业务码应为 40100");
+  }
+
   private JsonNode postData(String path, String json) throws Exception {
-    HttpHeaders headers = new HttpHeaders();
-    headers.setContentType(MediaType.APPLICATION_JSON);
-    return dataOf(rest.postForEntity(path, new HttpEntity<>(json, headers), String.class));
+    return dataOf(
+        rest.postForEntity(
+            path, new HttpEntity<>(json, TestAuthSupport.jsonHeaders(tokens)), String.class));
   }
 
   private JsonNode getData(String path) throws Exception {
-    return dataOf(rest.getForEntity(path, String.class));
+    return dataOf(
+        rest.exchange(
+            path,
+            org.springframework.http.HttpMethod.GET,
+            new HttpEntity<>(TestAuthSupport.jsonHeaders(tokens)),
+            String.class));
   }
 
   private JsonNode dataOf(ResponseEntity<String> resp) throws Exception {
