@@ -1,5 +1,7 @@
 <script setup>
 import { ref, reactive, computed } from 'vue'
+import { api, getToken, clearToken, setUnauthorizedHandler } from './api.js'
+import LoginView from './components/LoginView.vue'
 import logoUrl from './assets/logo.svg'
 
 // 顶层：概览 / Agent 列表 / 定时任务。「OS 运行时」下收纳 Provider/Tool/Sandbox/长期记忆/会话——
@@ -25,6 +27,40 @@ const NAV = [...TOP_NAV, ...RUNTIME_NAV]
 const runtimeKeys = new Set(RUNTIME_NAV.map((n) => n.key))
 const runtimeOpen = ref(false) // OS 运行时分组展开状态
 
+// —— 登录认证（32 节）：有 token 渲染主界面，否则只渲染登录页；401 被 api.js 统一踢回 ——
+const authed = ref(!!getToken())
+const currentUser = ref(null)
+
+// api.js 遇到 401（未认证/过期）时回调：清状态回登录页
+setUnauthorizedHandler(() => {
+  authed.value = false
+  currentUser.value = null
+})
+
+// 启动时若本地有 token，调 /auth/me 验证有效性：有效进主界面并记下用户名；失效由 401 回调清掉
+async function checkSession() {
+  if (!getToken()) return
+  try {
+    currentUser.value = await api('/api/v1/auth/me')
+    authed.value = true
+    loadRuntimeInfo()
+  } catch (e) {
+    /* 401 回调已清状态；其他错误（如服务未起）保持登录页 */
+  }
+}
+
+function onLoginSuccess(user) {
+  currentUser.value = user
+  authed.value = true
+  loadRuntimeInfo()
+}
+
+function logout() {
+  clearToken()
+  authed.value = false
+  currentUser.value = null
+}
+
 const active = ref('overview')
 const state = reactive({}) // key -> {loading, error, data}
 // 当前激活页（只渲染这一页，避免 v-show + v-for 的块补丁陷阱导致切不动）
@@ -35,15 +71,13 @@ const runtimeInfo = ref({ loading: true, error: null, data: null })
 async function loadRuntimeInfo() {
   runtimeInfo.value = { loading: true, error: null, data: null }
   try {
-    const res = await fetch('/api/v1/info')
-    const body = await res.json()
-    if (body.code !== 0) throw new Error(body.message || '加载失败')
-    runtimeInfo.value = { loading: false, error: null, data: body.data }
+    const data = await api('/api/v1/info')
+    runtimeInfo.value = { loading: false, error: null, data }
   } catch (e) {
     runtimeInfo.value = { loading: false, error: e.message, data: null }
   }
 }
-loadRuntimeInfo()
+if (authed.value) checkSession()
 
 // 概览页数据：当前为静态预览，后续逐步接入实时端点（TODO 标注了各自的动态来源）
 const overview = {
@@ -83,10 +117,8 @@ async function load(key) {
   if (!nav || !nav.path) return
   state[key] = { loading: true, error: null, data: null }
   try {
-    const res = await fetch(nav.path)
-    const body = await res.json()
-    if (body.code !== 0) throw new Error(body.message || '请求失败')
-    const data = nav.transform ? nav.transform(body.data) : body.data
+    const raw = await api(nav.path)
+    const data = nav.transform ? nav.transform(raw) : raw
     state[key] = { loading: false, error: null, data }
   } catch (e) {
     state[key] = { loading: false, error: e.message, data: null }
@@ -122,10 +154,7 @@ const sessionDetail = ref(null) // {loading, error, id, data:{sessionId, profile
 async function openSession(id) {
   sessionDetail.value = { loading: true, error: null, id, data: null }
   try {
-    const res = await fetch(`/api/v1/sessions/${encodeURIComponent(id)}`)
-    const body = await res.json()
-    if (body.code !== 0) throw new Error(body.message || '加载失败')
-    sessionDetail.value = { loading: false, error: null, id, data: body.data }
+    sessionDetail.value = { loading: false, error: null, id, data: await api(`/api/v1/sessions/${encodeURIComponent(id)}`) }
   } catch (e) {
     sessionDetail.value = { loading: false, error: e.message, id, data: null }
   }
@@ -147,9 +176,7 @@ const busy = ref(null) // 正在操作的 taskId，防重复点击
 async function runTask(id) {
   busy.value = id
   try {
-    const res = await fetch(`/api/v1/schedules/${id}/run`, { method: 'POST' })
-    const body = await res.json()
-    if (body.code !== 0) throw new Error(body.message || '执行失败')
+    await api(`/api/v1/schedules/${id}/run`, { method: 'POST' })
     await load('schedules')
     // 若正打开着这个任务的执行记录，跑完顺手刷新
     if (execDetail.value?.taskId === id) await openExecutions(id)
@@ -166,10 +193,7 @@ const execDetail = ref(null) // {loading, error, taskId, data:[{startedAt,succes
 async function openExecutions(taskId) {
   execDetail.value = { loading: true, error: null, taskId, data: null }
   try {
-    const res = await fetch(`/api/v1/schedules/${encodeURIComponent(taskId)}/executions`)
-    const body = await res.json()
-    if (body.code !== 0) throw new Error(body.message || '加载失败')
-    execDetail.value = { loading: false, error: null, taskId, data: body.data }
+    execDetail.value = { loading: false, error: null, taskId, data: await api(`/api/v1/schedules/${encodeURIComponent(taskId)}/executions`) }
   } catch (e) {
     execDetail.value = { loading: false, error: e.message, taskId, data: null }
   }
@@ -183,13 +207,10 @@ function closeExecutions() {
 async function toggleTask(row) {
   busy.value = row.taskId
   try {
-    const res = await fetch(`/api/v1/schedules/${row.taskId}`, {
+    await api(`/api/v1/schedules/${row.taskId}`, {
       method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ enabled: !row.enabled }),
     })
-    const body = await res.json()
-    if (body.code !== 0) throw new Error(body.message || '切换失败')
     await load('schedules')
   } catch (e) {
     state.schedules = { ...state.schedules, error: e.message }
@@ -204,10 +225,7 @@ const triggering = ref(null) // 正在“立即触发”的 agent 名，防重�
 async function loadAgents() {
   agents.value = { loading: true, error: null, data: [] }
   try {
-    const res = await fetch('/api/v1/agents')
-    const body = await res.json()
-    if (body.code !== 0) throw new Error(body.message || '加载失败')
-    agents.value = { loading: false, error: null, data: body.data || [] }
+    agents.value = { loading: false, error: null, data: (await api('/api/v1/agents')) || [] }
   } catch (e) {
     agents.value = { loading: false, error: e.message, data: [] }
   }
@@ -219,12 +237,10 @@ const gen = reactive({ open: false, name: '', description: '', busy: false, erro
 async function createAgent() {
   gen.busy = true; gen.error = null
   try {
-    const res = await fetch('/api/v1/agents', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
+    await api('/api/v1/agents', {
+      method: 'POST',
       body: JSON.stringify({ name: gen.name, description: gen.description }),
     })
-    const body = await res.json()
-    if (body.code !== 0) throw new Error(body.message || '创建失败')
     cancelCreate(); await loadAgents()
   } catch (e) { gen.error = e.message } finally { gen.busy = false }
 }
@@ -235,13 +251,11 @@ async function triggerAgent(a) {
   const msg = a.schedules?.[0]?.message || '请立即执行一次你的任务。'
   triggering.value = a.name
   try {
-    const res = await fetch(`/api/v1/agents/${encodeURIComponent(a.name)}/session/messages`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
+    const data = await api(`/api/v1/agents/${encodeURIComponent(a.name)}/session/messages`, {
+      method: 'POST',
       body: JSON.stringify({ content: msg }),
     })
-    const body = await res.json()
-    if (body.code !== 0) throw new Error(body.message || '触发失败')
-    alert(`【${a.name}】已触发：\n\n${body.data?.reply || '(无回复)'}\n\n（对话已进入该 Agent 的会话，可在「详情 → 会话」查看）`)
+    alert(`【${a.name}】已触发：\n\n${data?.reply || '(无回复)'}\n\n（对话已进入该 Agent 的会话，可在「详情 → 会话」查看）`)
   } catch (e) {
     alert(`【${a.name}】触发失败：${e.message}`)
   } finally {
@@ -252,9 +266,7 @@ async function triggerAgent(a) {
 async function deleteAgent(name) {
   if (!confirm(`删除 Agent「${name}」？（整个目录归档到 archive/，不物理删）`)) return
   try {
-    const res = await fetch(`/api/v1/agents/${encodeURIComponent(name)}`, { method: 'DELETE' })
-    const body = await res.json()
-    if (body.code !== 0) throw new Error(body.message || '删除失败')
+    await api(`/api/v1/agents/${encodeURIComponent(name)}`, { method: 'DELETE' })
     if (agentDetail.value?.name === name) closeAgent()
     await loadAgents()
   } catch (e) { agents.value = { ...agents.value, error: e.message } }
@@ -267,10 +279,7 @@ const notifyChannels = ref({ loading: false, error: null, data: [] })
 async function loadNotifyChannels() {
   notifyChannels.value = { loading: true, error: null, data: [] }
   try {
-    const res = await fetch('/api/v1/notify-channels')
-    const body = await res.json()
-    if (body.code !== 0) throw new Error(body.message || '加载失败')
-    notifyChannels.value = { loading: false, error: null, data: body.data || [] }
+    notifyChannels.value = { loading: false, error: null, data: (await api('/api/v1/notify-channels')) || [] }
   } catch (e) {
     notifyChannels.value = { loading: false, error: e.message, data: [] }
   }
@@ -288,13 +297,10 @@ async function saveNotifyChannel() {
     const payload = nc.editing
       ? { type: nc.type, url: nc.url, description: nc.description }
       : { name: nc.name, type: nc.type, url: nc.url, description: nc.description }
-    const res = await fetch(url, {
+    await api(url, {
       method: nc.editing ? 'PUT' : 'POST',
-      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     })
-    const body = await res.json()
-    if (body.code !== 0) throw new Error(body.message || '保存失败')
     cancelNc(); await loadNotifyChannels()
   } catch (e) { nc.error = e.message } finally { nc.busy = false }
 }
@@ -316,9 +322,7 @@ function cancelNc() {
 async function deleteNotifyChannel(name) {
   if (!confirm(`删除 Notify 渠道「${name}」？`)) return
   try {
-    const res = await fetch(`/api/v1/notify-channels/${encodeURIComponent(name)}`, { method: 'DELETE' })
-    const body = await res.json()
-    if (body.code !== 0) throw new Error(body.message || '删除失败')
+    await api(`/api/v1/notify-channels/${encodeURIComponent(name)}`, { method: 'DELETE' })
     await loadNotifyChannels()
   } catch (e) { notifyChannels.value = { ...notifyChannels.value, error: e.message } }
 }
@@ -328,10 +332,7 @@ const providers = ref({ loading: false, error: null, data: [] })
 async function loadProviders() {
   providers.value = { loading: true, error: null, data: [] }
   try {
-    const res = await fetch('/api/v1/providers')
-    const body = await res.json()
-    if (body.code !== 0) throw new Error(body.message || '加载失败')
-    providers.value = { loading: false, error: null, data: body.data || [] }
+    providers.value = { loading: false, error: null, data: (await api('/api/v1/providers')) || [] }
   } catch (e) {
     providers.value = { loading: false, error: e.message, data: [] }
   }
@@ -349,13 +350,10 @@ async function saveProvider() {
     const payload = pv.editing
       ? { apiKey: pv.apiKey, baseUrl: pv.baseUrl, description: pv.description }
       : { name: pv.name, apiKey: pv.apiKey, baseUrl: pv.baseUrl, description: pv.description }
-    const res = await fetch(url, {
+    await api(url, {
       method: pv.editing ? 'PUT' : 'POST',
-      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     })
-    const body = await res.json()
-    if (body.code !== 0) throw new Error(body.message || '保存失败')
     cancelPv(); await loadProviders()
   } catch (e) { pv.error = e.message } finally { pv.busy = false }
 }
@@ -377,9 +375,7 @@ function cancelPv() {
 async function deleteProvider(name) {
   if (!confirm(`删除 Provider「${name}」？`)) return
   try {
-    const res = await fetch(`/api/v1/providers/${encodeURIComponent(name)}`, { method: 'DELETE' })
-    const body = await res.json()
-    if (body.code !== 0) throw new Error(body.message || '删除失败')
+    await api(`/api/v1/providers/${encodeURIComponent(name)}`, { method: 'DELETE' })
     await loadProviders()
   } catch (e) { providers.value = { ...providers.value, error: e.message } }
 }
@@ -394,10 +390,7 @@ const wl = ref({ loading: false, error: null, file: [], shell: [], http: [] })
 async function loadWhitelist() {
   wl.value = { loading: true, error: null, file: [], shell: [], http: [] }
   try {
-    const res = await fetch('/api/v1/sandbox/whitelist')
-    const body = await res.json()
-    if (body.code !== 0) throw new Error(body.message || '加载失败')
-    const d = body.data || {}
+    const d = (await api('/api/v1/sandbox/whitelist')) || {}
     wl.value = { loading: false, error: null, file: d.file || [], shell: d.shell || [], http: d.http || [] }
   } catch (e) {
     wl.value = { loading: false, error: e.message, file: [], shell: [], http: [] }
@@ -411,12 +404,10 @@ const wlPlaceholder = computed(() => WL_CATS.find((c) => c.key === wlForm.catego
 async function addWhitelist() {
   wlForm.busy = true; wlForm.error = null
   try {
-    const res = await fetch(`/api/v1/sandbox/whitelist/${encodeURIComponent(wlForm.category)}`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
+    await api(`/api/v1/sandbox/whitelist/${encodeURIComponent(wlForm.category)}`, {
+      method: 'POST',
       body: JSON.stringify({ value: wlForm.value }),
     })
-    const body = await res.json()
-    if (body.code !== 0) throw new Error(body.message || '新增失败')
     cancelWl(); await loadWhitelist()
   } catch (e) { wlForm.error = e.message } finally { wlForm.busy = false }
 }
@@ -426,9 +417,7 @@ function cancelWl() { wlForm.open = false; wlForm.category = 'file'; wlForm.valu
 async function deleteWhitelist(category, value) {
   if (!confirm(`删除白名单条目「${value}」？`)) return
   try {
-    const res = await fetch(`/api/v1/sandbox/whitelist/${encodeURIComponent(category)}?value=${encodeURIComponent(value)}`, { method: 'DELETE' })
-    const body = await res.json()
-    if (body.code !== 0) throw new Error(body.message || '删除失败')
+    await api(`/api/v1/sandbox/whitelist/${encodeURIComponent(category)}?value=${encodeURIComponent(value)}`, { method: 'DELETE' })
     await loadWhitelist()
   } catch (e) { wl.value = { ...wl.value, error: e.message } }
 }
@@ -450,10 +439,8 @@ async function openAgent(agent) {
   resetGenEdit()
   resetAgentMemory()
   try {
-    const res = await fetch('/api/v1/workspace/tree')
-    const body = await res.json()
-    if (body.code !== 0) throw new Error(body.message || '加载失败')
-    const agentsNode = (body.data.children || []).find((c) => c.name === 'agents')
+    const tree = await api('/api/v1/workspace/tree')
+    const agentsNode = (tree.children || []).find((c) => c.name === 'agents')
     const node = (agentsNode?.children || []).find((c) => c.name === agent.name) || null
     agentDetail.value = { ...agentDetail.value, loading: false, node }
   } catch (e) {
@@ -466,22 +453,16 @@ async function reloadAgent() {
   if (!agentDetail.value) return
   const name = agentDetail.value.name
   try {
-    const res = await fetch(`/api/v1/agents/${encodeURIComponent(name)}`)
-    const body = await res.json()
-    if (body.code === 0 && body.data) {
-      agentDetail.value = { ...agentDetail.value, agent: body.data }
-    }
+    const data = await api(`/api/v1/agents/${encodeURIComponent(name)}`)
+    if (data) agentDetail.value = { ...agentDetail.value, agent: data }
   } catch (e) {
     /* 元数据刷新失败不阻断，忽略 */
   }
   try {
-    const res = await fetch('/api/v1/workspace/tree')
-    const body = await res.json()
-    if (body.code === 0) {
-      const agentsNode = (body.data.children || []).find((c) => c.name === 'agents')
-      const node = (agentsNode?.children || []).find((c) => c.name === name) || null
-      agentDetail.value = { ...agentDetail.value, node }
-    }
+    const tree = await api('/api/v1/workspace/tree')
+    const agentsNode = (tree.children || []).find((c) => c.name === 'agents')
+    const node = (agentsNode?.children || []).find((c) => c.name === name) || null
+    agentDetail.value = { ...agentDetail.value, node }
   } catch (e) {
     /* 文件树刷新失败不阻断，忽略 */
   }
@@ -515,13 +496,11 @@ async function generateFiles() {
   genEdit.busy = true; genEdit.error = null; genEdit.saved = false
   try {
     const name = agentDetail.value.name
-    const res = await fetch(`/api/v1/agents/${encodeURIComponent(name)}/generate-files`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
+    const data = await api(`/api/v1/agents/${encodeURIComponent(name)}/generate-files`, {
+      method: 'POST',
       body: JSON.stringify({ description: genEdit.description }),
     })
-    const body = await res.json()
-    if (body.code !== 0) throw new Error(body.message || '生成失败')
-    genEdit.files = body.data.files || {}
+    genEdit.files = data.files || {}
   } catch (e) { genEdit.error = e.message } finally { genEdit.busy = false }
 }
 
@@ -529,12 +508,10 @@ async function saveFiles() {
   genEdit.busy = true; genEdit.error = null
   try {
     const name = agentDetail.value.name
-    const res = await fetch(`/api/v1/agents/${encodeURIComponent(name)}/files`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
+    await api(`/api/v1/agents/${encodeURIComponent(name)}/files`, {
+      method: 'POST',
       body: JSON.stringify({ files: genEdit.files }),
     })
-    const body = await res.json()
-    if (body.code !== 0) throw new Error(body.message || '保存失败')
     genEdit.saved = true
     await reloadAgent()
   } catch (e) { genEdit.error = e.message } finally { genEdit.busy = false }
@@ -554,11 +531,9 @@ async function loadChat() {
   chat.loading = true; chat.error = null
   try {
     const name = agentDetail.value.name
-    const res = await fetch(`/api/v1/agents/${encodeURIComponent(name)}/session`)
-    const body = await res.json()
-    if (body.code !== 0) throw new Error(body.message || '加载失败')
-    chat.sessionId = body.data.sessionId
-    chat.messages = body.data.messages || []
+    const data = await api(`/api/v1/agents/${encodeURIComponent(name)}/session`)
+    chat.sessionId = data.sessionId
+    chat.messages = data.messages || []
   } catch (e) { chat.error = e.message } finally { chat.loading = false }
 }
 
@@ -567,12 +542,10 @@ async function sendChat() {
   chat.sending = true; chat.error = null
   try {
     const name = agentDetail.value.name
-    const res = await fetch(`/api/v1/agents/${encodeURIComponent(name)}/session/messages`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
+    await api(`/api/v1/agents/${encodeURIComponent(name)}/session/messages`, {
+      method: 'POST',
       body: JSON.stringify({ content: chat.input }),
     })
-    const body = await res.json()
-    if (body.code !== 0) throw new Error(body.message || '发送失败')
     chat.input = ''
     await loadChat()
   } catch (e) { chat.error = e.message } finally { chat.sending = false }
@@ -589,10 +562,7 @@ async function loadMemory() {
   agentMemory.loading = true; agentMemory.error = null
   try {
     const name = agentDetail.value.name
-    const res = await fetch(`/api/v1/agents/${encodeURIComponent(name)}/memory`)
-    const body = await res.json()
-    if (body.code !== 0) throw new Error(body.message || '加载失败')
-    agentMemory.text = body.data || ''
+    agentMemory.text = (await api(`/api/v1/agents/${encodeURIComponent(name)}/memory`)) || ''
   } catch (e) { agentMemory.error = e.message } finally { agentMemory.loading = false }
 }
 
@@ -624,10 +594,8 @@ async function openFile(node) {
   if (node.type !== 'file') return
   fileView.value = { path: node.path, loading: true, error: null, content: '', saving: false, saved: false }
   try {
-    const res = await fetch(`/api/v1/workspace/file?path=${encodeURIComponent(node.path)}`)
-    const body = await res.json()
-    if (body.code !== 0) throw new Error(body.message || '加载失败')
-    fileView.value = { path: node.path, loading: false, error: null, content: body.data, saving: false, saved: false }
+    const content = await api(`/api/v1/workspace/file?path=${encodeURIComponent(node.path)}`)
+    fileView.value = { path: node.path, loading: false, error: null, content, saving: false, saved: false }
   } catch (e) {
     fileView.value = { path: node.path, loading: false, error: e.message, content: '', saving: false, saved: false }
   }
@@ -638,12 +606,10 @@ async function saveFile() {
   if (!fileView.value) return
   fileView.value = { ...fileView.value, saving: true, error: null, saved: false }
   try {
-    const res = await fetch('/api/v1/workspace/file', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
+    await api('/api/v1/workspace/file', {
+      method: 'POST',
       body: JSON.stringify({ path: fileView.value.path, content: fileView.value.content }),
     })
-    const body = await res.json()
-    if (body.code !== 0) throw new Error(body.message || '保存失败')
     fileView.value = { ...fileView.value, saving: false, saved: true }
     if (fileView.value.path.endsWith('/AGENT.md')) await reloadAgent()
   } catch (e) {
@@ -662,7 +628,8 @@ const detailRows = computed(() => (agentDetail.value?.node ? flatten(agentDetail
 </script>
 
 <template>
-  <div class="layout">
+  <LoginView v-if="!authed" @login-success="onLoginSuccess" />
+  <div v-else class="layout">
     <aside class="nav">
       <div class="brand">
         <img :src="logoUrl" alt="OryxOS" class="logo" />
@@ -694,7 +661,10 @@ const detailRows = computed(() => (agentDetail.value?.node ? flatten(agentDetail
         </button>
       </template>
 
-      <div class="readonly">管理台</div>
+      <div class="readonly">
+        <span class="who">{{ currentUser?.username || '管理台' }}</span>
+        <button class="btn logout" @click="logout">退出登录</button>
+      </div>
     </aside>
 
     <main class="content">
@@ -1205,6 +1175,9 @@ const detailRows = computed(() => (agentDetail.value?.node ? flatten(agentDetail
 .chevron { color: var(--text-3); font-size: 11px; }
 .nav-sub { padding-left: 22px; font-size: 13px; }
 .readonly { margin-top: auto; color: var(--text-3); font-size: 12px; padding: 8px; }
+.readonly { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.readonly .who { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.readonly .logout { margin-right: 0; flex: none; }
 .content { flex: 1; padding: 24px 32px; overflow-x: auto; }
 h2 { font-weight: 600; margin: 0 0 16px; }
 .page-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
