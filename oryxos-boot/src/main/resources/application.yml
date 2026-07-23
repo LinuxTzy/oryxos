@@ -61,6 +61,12 @@ memory:
 
 # Provider 清单（宪法 III 显式映射的数据源；凭证走环境变量占位，缺失时启动校验点名报错）
 oryxos:
+  # 管理台登录认证（32 节）：JWT 密钥生产必须经环境变量覆盖；admin 播种密码仅首次建库生效
+  auth:
+    jwt-secret: ${ORYXOS_JWT_SECRET:}
+    token-ttl-seconds: 86400
+    admin-username: admin
+    admin-password: ${ORYXOS_ADMIN_PASSWORD:1}
   providers:
     - name: deepseek
       api-key: ${DEEPSEEK_API_KEY:}
