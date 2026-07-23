@@ -7,6 +7,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import io.oryxos.web.error.AgentTimeoutException;
+import io.oryxos.web.error.BadCredentialsException;
 import io.oryxos.web.error.ProviderUnavailableException;
 import io.oryxos.web.error.ResourceNotFoundException;
 import io.oryxos.web.error.SessionNotFoundException;
@@ -82,6 +83,15 @@ class GlobalExceptionHandlerTest {
         .andExpect(content().string(not(containsString("jdbc:sqlite")))); // 连接串一个字不漏
   }
 
+  @Test
+  @DisplayName("登录账密错误_映射401且业务码40101")
+  void badCredentials_maps401() throws Exception {
+    mvc.perform(MockMvcRequestBuilders.get("/throw/credentials"))
+        .andExpect(status().isUnauthorized())
+        .andExpect(jsonPath("$.code").value(40101))
+        .andExpect(jsonPath("$.message").value("用户名或密码错误"));
+  }
+
   /** 内联 dummy：每个路径抛一种异常，交给真 GlobalExceptionHandler 翻译。 */
   @RestController
   static class ThrowingController {
@@ -108,6 +118,11 @@ class GlobalExceptionHandlerTest {
     @GetMapping("/throw/timeout")
     void timeout() {
       throw new AgentTimeoutException("Agent 调用超过 60 秒");
+    }
+
+    @GetMapping("/throw/credentials")
+    void credentials() {
+      throw new BadCredentialsException();
     }
 
     @GetMapping("/throw/internal")

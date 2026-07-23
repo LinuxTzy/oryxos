@@ -3,6 +3,7 @@ package io.oryxos.web;
 import io.oryxos.core.profile.ProfileValidationException;
 import io.oryxos.web.common.ApiResponse;
 import io.oryxos.web.error.AgentTimeoutException;
+import io.oryxos.web.error.BadCredentialsException;
 import io.oryxos.web.error.ProviderUnavailableException;
 import io.oryxos.web.error.ResourceNotFoundException;
 import io.oryxos.web.error.SessionNotFoundException;
@@ -29,6 +30,14 @@ public class GlobalExceptionHandler {
     LOG.warn("Bad request: {}", sanitize(ex.getMessage()));
     return ResponseEntity.status(HttpStatus.BAD_REQUEST)
         .body(ApiResponse.error(HttpStatus.BAD_REQUEST.value(), ex.getMessage()));
+  }
+
+  /** 401 — 登录账密错误（业务码 40101；话术固定，防用户名枚举）。 */
+  @ExceptionHandler(BadCredentialsException.class)
+  public ResponseEntity<ApiResponse<Void>> handleBadCredentials(BadCredentialsException ex) {
+    LOG.warn("Bad credentials: {}", sanitize(ex.getMessage()));
+    return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
+        .body(ApiResponse.error(40101, ex.getMessage()));
   }
 
   /** 404 — no handler or static resource matched the request. */
